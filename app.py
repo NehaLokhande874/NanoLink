@@ -1,11 +1,33 @@
+import os
 import sqlite3
 from datetime import datetime
+from functools import wraps
 from urllib.parse import urlparse
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
+from flask import (
+    Flask,
+    render_template,
+    request,
+    redirect,
+    url_for,
+    flash,
+    jsonify,
+    session,
+)
+from werkzeug.security import check_password_hash
 
 app = Flask(__name__)
-app.secret_key = "nanolink-dev-secret-key"
+app.secret_key = os.environ.get("SECRET_KEY", "nanolink-dev-secret-key")
+
+# Session cookie hardening
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("RENDER") == "true"
+
 DB_NAME = "nanolink.db"
+
+# Admin credentials read strictly from environment variables
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
+ADMIN_PASSWORD_HASH = os.environ.get("ADMIN_PASSWORD_HASH", "")
 
 # Base62 alphabet: 62 characters -> IDs 1..61 are 1 char, 62..3843 are 2 chars
 BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -47,6 +69,37 @@ def init_db():
 init_db()
 
 
+def is_admin() -> bool:
+    return bool(session.get("is_admin"))
+
+
+def admin_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not is_admin():
+            flash("Only admin can perform this action.", "error")
+            return redirect(url_for("login"))
+        return f(*args, **kwargs)
+
+    return decorated
+
+
+def record_user_link(link_id: int):
+    owned = session.get("my_link_ids", [])
+    if not isinstance(owned, list):
+        owned = []
+    if link_id not in owned:
+        owned.append(link_id)
+        session["my_link_ids"] = owned
+
+
+def get_owned_link_ids() -> list[int]:
+    owned = session.get("my_link_ids", [])
+    if not isinstance(owned, list):
+        return []
+    return [item for item in owned if isinstance(item, int)]
+
+
 def is_valid_url(url: str) -> bool:
     if not url or "[" in url or "]" in url:
         return False
@@ -67,16 +120,16 @@ def create_short_link(conn, raw_url: str, custom_alias: str = ""):
         original_url = "https://" + original_url
 
     if not is_valid_url(original_url):
-        return None, "Please enter a valid URL."
+        return None, None, "Please enter a valid URL."
 
     alias = custom_alias.strip()
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     if alias:
         if not alias.isalnum() or not (1 <= len(alias) <= 15):
-            return None, "Custom alias must be 1–15 alphanumeric characters."
+            return None, None, "Custom alias must be 1–15 alphanumeric characters."
         if conn.execute("SELECT 1 FROM links WHERE short_code = ?", (alias,)).fetchone():
-            return None, "That custom alias is already taken. Try another."
+            return None, None, "That custom alias is already taken. Try another."
 
         cursor = conn.execute(
             "INSERT INTO links (original_url, short_code, created_at) VALUES (?, ?, ?)",
@@ -88,7 +141,7 @@ def create_short_link(conn, raw_url: str, custom_alias: str = ""):
             (alias, row_id),
         )
         conn.commit()
-        return alias, None
+        return alias, row_id, None
 
     # Insert first to obtain unique auto-increment ID, then encode as compact Base62
     cursor = conn.execute(
@@ -108,7 +161,35 @@ def create_short_link(conn, raw_url: str, custom_alias: str = ""):
         (short_code, row_id),
     )
     conn.commit()
-    return short_code, None
+    return short_code, row_id, None
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        credentials_configured = bool(ADMIN_USERNAME and ADMIN_PASSWORD_HASH)
+        if (
+            credentials_configured
+            and username == ADMIN_USERNAME
+            and check_password_hash(ADMIN_PASSWORD_HASH, password)
+        ):
+            session["is_admin"] = True
+            flash("Logged in as Admin.", "success")
+            return redirect(url_for("index"))
+
+        flash("Invalid admin credentials.", "error")
+
+    return render_template("login.html", is_admin=is_admin())
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.pop("is_admin", None)
+    flash("Logged out of Admin mode.", "success")
+    return redirect(url_for("index"))
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -119,17 +200,31 @@ def index():
         raw_url = request.form.get("original_url", "")
         custom_alias = request.form.get("custom_alias", "")
 
-        short_code, error = create_short_link(conn, raw_url, custom_alias)
+        short_code, link_id, error = create_short_link(conn, raw_url, custom_alias)
         conn.close()
 
         if error:
             flash(error, "error")
         else:
+            record_user_link(link_id)
             flash(f"Short link created: {request.host_url}{short_code}", "success")
 
         return redirect(url_for("index"))
 
-    links = conn.execute("SELECT * FROM links ORDER BY id DESC").fetchall()
+    admin_mode = is_admin()
+    if admin_mode:
+        links = conn.execute("SELECT * FROM links ORDER BY id DESC").fetchall()
+    else:
+        owned_ids = get_owned_link_ids()
+        if owned_ids:
+            placeholders = ",".join("?" for _ in owned_ids)
+            links = conn.execute(
+                f"SELECT * FROM links WHERE id IN ({placeholders}) ORDER BY id DESC",
+                owned_ids,
+            ).fetchall()
+        else:
+            links = []
+
     total_links = len(links)
     total_clicks = sum(link["clicks"] for link in links)
     conn.close()
@@ -140,6 +235,7 @@ def index():
         total_links=total_links,
         total_clicks=total_clicks,
         host_url=request.host_url,
+        is_admin=admin_mode,
     )
 
 
@@ -160,6 +256,7 @@ def redirect_short_url(short_code):
                 total_links=0,
                 total_clicks=0,
                 host_url=request.host_url,
+                is_admin=is_admin(),
             ),
             404,
         )
@@ -171,6 +268,7 @@ def redirect_short_url(short_code):
 
 
 @app.route("/delete/<int:link_id>", methods=["POST"])
+@admin_required
 def delete_link(link_id):
     conn = get_db()
     conn.execute("DELETE FROM links WHERE id = ?", (link_id,))
@@ -188,12 +286,13 @@ def api_shorten():
     custom_alias = data.get("custom_alias") or ""
 
     conn = get_db()
-    short_code, error = create_short_link(conn, raw_url, custom_alias)
+    short_code, link_id, error = create_short_link(conn, raw_url, custom_alias)
     conn.close()
 
     if error:
         return jsonify({"error": error}), 400
 
+    record_user_link(link_id)
     return (
         jsonify(
             {
@@ -215,6 +314,9 @@ def api_stats(short_code):
 
     if not link:
         return jsonify({"error": "Short code not found"}), 404
+
+    if not is_admin() and link["id"] not in get_owned_link_ids():
+        return jsonify({"error": "Forbidden"}), 403
 
     return jsonify(dict(link)), 200
 

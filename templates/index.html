@@ -18,9 +18,16 @@
       justify-content: space-between;
       align-items: center;
       margin-bottom: 24px;
+      gap: 16px;
     }
     header h1 { margin: 0; font-size: 1.65rem; color: #58a6ff; }
     header p { margin: 4px 0 0; color: #8b949e; font-size: 0.9rem; }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
     .stats { display: flex; gap: 14px; }
     .stat-box {
       background: #161b22;
@@ -100,17 +107,27 @@
       font-size: 0.82rem;
     }
     .btn-sm {
-      padding: 5px 10px;
+      padding: 6px 11px;
       border-radius: 6px;
       font-size: 0.8rem;
       cursor: pointer;
       border: 1px solid #30363d;
       background: #0d1117;
       color: #c9d1d9;
+      display: inline-block;
     }
-    .btn-sm:hover { border-color: #58a6ff; color: #58a6ff; }
+    .btn-sm:hover { border-color: #58a6ff; color: #58a6ff; text-decoration: none; }
     .btn-del { border-color: #f85149; color: #ff7b72; margin-left: 6px; }
     .btn-del:hover { background: rgba(248, 81, 73, 0.15); }
+    .admin-tag {
+      font-size: 0.78rem;
+      color: #56d364;
+      background: rgba(46, 160, 67, 0.15);
+      border: 1px solid #2ea043;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -120,9 +137,19 @@
         <h1>NanoLink</h1>
         <p>URL Shortener &amp; Real-Time Click Analytics</p>
       </div>
-      <div class="stats">
-        <div class="stat-box"><span>Total Links</span><strong>{{ total_links }}</strong></div>
-        <div class="stat-box"><span>Total Clicks</span><strong>{{ total_clicks }}</strong></div>
+      <div class="header-right">
+        {% if is_admin %}
+          <span class="admin-tag">Admin</span>
+          <form method="POST" action="/logout" style="display:inline;">
+            <button type="submit" class="btn-sm">Logout</button>
+          </form>
+        {% else %}
+          <a href="/login" class="btn-sm">Admin Login</a>
+        {% endif %}
+        <div class="stats">
+          <div class="stat-box"><span>Total Links</span><strong>{{ total_links }}</strong></div>
+          <div class="stat-box"><span>Total Clicks</span><strong>{{ total_clicks }}</strong></div>
+        </div>
       </div>
     </header>
 
@@ -168,9 +195,11 @@
             <td style="color:#8b949e;">{{ link['created_at'] }}</td>
             <td>
               <button type="button" class="btn-sm copy-btn" data-url="{{ full_url }}">Copy</button>
-              <form method="POST" action="/delete/{{ link['id'] }}" style="display:inline;">
-                <button type="submit" class="btn-sm btn-del">Delete</button>
-              </form>
+              {% if is_admin %}
+                <form method="POST" action="/delete/{{ link['id'] }}" style="display:inline;">
+                  <button type="submit" class="btn-sm btn-del">Delete</button>
+                </form>
+              {% endif %}
             </td>
           </tr>
           {% else %}
@@ -182,10 +211,29 @@
   </div>
 
   <script>
+    function copyTextFallback(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+
     document.querySelectorAll('.copy-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const url = btn.getAttribute('data-url');
-        navigator.clipboard.writeText(url);
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(url);
+          } else {
+            copyTextFallback(url);
+          }
+        } catch (err) {
+          copyTextFallback(url);
+        }
         btn.textContent = 'Copied!';
         setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
       });

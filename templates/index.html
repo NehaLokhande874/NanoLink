@@ -110,7 +110,7 @@
       font-size: 0.82rem;
     }
     .btn-sm {
-      padding: 6px 11px;
+      padding: 6px 10px;
       border-radius: 6px;
       font-size: 0.8rem;
       cursor: pointer;
@@ -120,6 +120,7 @@
       display: inline-block;
     }
     .btn-sm:hover { border-color: #58a6ff; color: #58a6ff; text-decoration: none; }
+    .btn-sm + .btn-sm { margin-left: 6px; }
     .btn-del { border-color: #f85149; color: #ff7b72; margin-left: 6px; }
     .btn-del:hover { background: rgba(248, 81, 73, 0.15); }
     .admin-tag {
@@ -197,7 +198,8 @@
             <td><span class="badge">{{ link['clicks'] }}</span></td>
             <td style="color:#8b949e;">{{ link['created_at'] }}</td>
             <td>
-              <button type="button" class="btn-sm copy-btn" data-url="{{ full_url }}">Copy</button>
+              <button type="button" class="btn-sm copy-url-btn" data-url="{{ full_url }}">Copy Link</button>
+              <button type="button" class="btn-sm copy-alias-btn" data-code="{{ link['short_code'] }}" data-url="{{ full_url }}">Copy Alias</button>
               {% if is_admin %}
                 <form method="POST" action="/delete/{{ link['id'] }}" style="display:inline;">
                   <button type="submit" class="btn-sm btn-del">Delete</button>
@@ -214,7 +216,15 @@
   </div>
 
   <script>
-    function copyTextFallback(text) {
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function copyPlainTextFallback(text) {
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
@@ -225,20 +235,73 @@
       document.body.removeChild(ta);
     }
 
-    document.querySelectorAll('.copy-btn').forEach((btn) => {
+    async function copyPlainText(text) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return;
+        }
+      } catch (err) {
+        // Fall through to execCommand fallback
+      }
+      copyPlainTextFallback(text);
+    }
+
+    async function copyHyperlinkAlias(code, fullUrl) {
+      const htmlFragment = `<a href="${escapeHtml(fullUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(code)}</a>`;
+      if (navigator.clipboard && window.isSecureContext && typeof ClipboardItem !== 'undefined') {
+        try {
+          const item = new ClipboardItem({
+            'text/html': new Blob([htmlFragment], { type: 'text/html' }),
+            'text/plain': new Blob([code], { type: 'text/plain' })
+          });
+          await navigator.clipboard.write([item]);
+          return;
+        } catch (err) {
+          // Fall back to rich-text selection copy if ClipboardItem is blocked
+        }
+      }
+
+      const tempDiv = document.createElement('div');
+      tempDiv.innerHTML = htmlFragment;
+      tempDiv.style.position = 'fixed';
+      tempDiv.style.left = '-9999px';
+      document.body.appendChild(tempDiv);
+
+      const range = document.createRange();
+      range.selectNodeContents(tempDiv);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      try {
+        document.execCommand('copy');
+      } catch (err) {
+        copyPlainTextFallback(code);
+      } finally {
+        selection.removeAllRanges();
+        document.body.removeChild(tempDiv);
+      }
+    }
+
+    document.querySelectorAll('.copy-url-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const url = btn.getAttribute('data-url');
-        try {
-          if (navigator.clipboard && window.isSecureContext) {
-            await navigator.clipboard.writeText(url);
-          } else {
-            copyTextFallback(url);
-          }
-        } catch (err) {
-          copyTextFallback(url);
-        }
+        await copyPlainText(url);
+        const prev = btn.textContent;
         btn.textContent = 'Copied!';
-        setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+        setTimeout(() => { btn.textContent = prev; }, 1500);
+      });
+    });
+
+    document.querySelectorAll('.copy-alias-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const code = btn.getAttribute('data-code');
+        const url = btn.getAttribute('data-url');
+        await copyHyperlinkAlias(code, url);
+        const prev = btn.textContent;
+        btn.textContent = 'Alias Copied!';
+        setTimeout(() => { btn.textContent = prev; }, 1500);
       });
     });
   </script>

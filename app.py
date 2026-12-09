@@ -3,6 +3,9 @@ import sqlite3
 from datetime import datetime
 from functools import wraps
 from urllib.parse import urlparse
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
 from flask import (
     Flask,
     render_template,
@@ -24,6 +27,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("RENDER") == "true"
 
 DB_NAME = "nanolink.db"
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 
 # Admin credentials read strictly from environment variables
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
@@ -34,6 +38,58 @@ BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 BASE = len(BASE62)
 
 
+def use_postgres() -> bool:
+    return bool(DATABASE_URL)
+
+
+def ph() -> str:
+    return "%s" if use_postgres() else "?"
+
+
+def get_db():
+    if use_postgres():
+        db_url = DATABASE_URL
+        if db_url.startswith("postgres://"):
+            db_url = db_url.replace("postgres://", "postgresql://", 1)
+        return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    conn = get_db()
+    cur = conn.cursor()
+    if use_postgres():
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS links (
+                id SERIAL PRIMARY KEY,
+                original_url TEXT NOT NULL,
+                short_code TEXT UNIQUE NOT NULL,
+                clicks INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+    else:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                original_url TEXT NOT NULL,
+                short_code TEXT UNIQUE NOT NULL,
+                clicks INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_short_code ON links(short_code)")
+    conn.commit()
+    cur.close()
+    conn.close()
+
+
+init_db()
+
+
 def encode_base62(num: int) -> str:
     if num <= 0:
         return BASE62[0]
@@ -42,31 +98,6 @@ def encode_base62(num: int) -> str:
         num, rem = divmod(num, BASE)
         chars.append(BASE62[rem])
     return "".join(reversed(chars))
-
-
-def get_db():
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def init_db():
-    conn = get_db()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS links (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            original_url TEXT NOT NULL,
-            short_code TEXT UNIQUE NOT NULL,
-            clicks INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-        )
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_short_code ON links(short_code)")
-    conn.commit()
-    conn.close()
-
-
-init_db()
 
 
 def is_admin() -> bool:
@@ -114,6 +145,22 @@ def is_valid_url(url: str) -> bool:
         return False
 
 
+def insert_link_and_get_id(cur, original_url: str, temp_code: str, created_at: str) -> int:
+    p = ph()
+    if use_postgres():
+        cur.execute(
+            f"INSERT INTO links (original_url, short_code, created_at) VALUES ({p}, {p}, {p}) RETURNING id",
+            (original_url, temp_code, created_at),
+        )
+        return int(cur.fetchone()["id"])
+
+    cur.execute(
+        f"INSERT INTO links (original_url, short_code, created_at) VALUES ({p}, {p}, {p})",
+        (original_url, temp_code, created_at),
+    )
+    return int(cur.lastrowid)
+
+
 def create_short_link(conn, raw_url: str, custom_alias: str = ""):
     original_url = raw_url.strip()
     if not original_url.startswith(("http://", "https://")):
@@ -124,44 +171,46 @@ def create_short_link(conn, raw_url: str, custom_alias: str = ""):
 
     alias = custom_alias.strip()
     created_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+    cur = conn.cursor()
+    p = ph()
 
-    if alias:
-        if not alias.isalnum() or not (1 <= len(alias) <= 15):
-            return None, None, "Custom alias must be 1–15 alphanumeric characters."
-        if conn.execute("SELECT 1 FROM links WHERE short_code = ?", (alias,)).fetchone():
-            return None, None, "That custom alias is already taken. Try another."
+    try:
+        if alias:
+            if not alias.isalnum() or not (1 <= len(alias) <= 15):
+                return None, None, "Custom alias must be 1–15 alphanumeric characters."
+            cur.execute(f"SELECT 1 FROM links WHERE short_code = {p}", (alias,))
+            if cur.fetchone():
+                return None, None, "That custom alias is already taken. Try another."
 
-        cursor = conn.execute(
-            "INSERT INTO links (original_url, short_code, created_at) VALUES (?, ?, ?)",
-            (original_url, f"tmp_{datetime.now().timestamp()}", created_at),
-        )
-        row_id = cursor.lastrowid
-        conn.execute(
-            "UPDATE links SET short_code = ? WHERE id = ?",
-            (alias, row_id),
-        )
-        conn.commit()
-        return alias, row_id, None
+            row_id = insert_link_and_get_id(
+                cur, original_url, f"tmp_{datetime.now().timestamp()}", created_at
+            )
+            cur.execute(
+                f"UPDATE links SET short_code = {p} WHERE id = {p}",
+                (alias, row_id),
+            )
+            conn.commit()
+            return alias, row_id, None
 
-    # Insert first to obtain unique auto-increment ID, then encode as compact Base62
-    cursor = conn.execute(
-        "INSERT INTO links (original_url, short_code, created_at) VALUES (?, ?, ?)",
-        (original_url, "pending", created_at),
-    )
-    row_id = cursor.lastrowid
-    short_code = encode_base62(row_id)
-
-    # Fallback if an earlier custom alias already claimed this Base62 string
-    while conn.execute("SELECT 1 FROM links WHERE short_code = ?", (short_code,)).fetchone():
-        row_id += 1
+        # Insert first to obtain unique auto-increment ID, then encode as compact Base62
+        row_id = insert_link_and_get_id(cur, original_url, "pending", created_at)
         short_code = encode_base62(row_id)
 
-    conn.execute(
-        "UPDATE links SET short_code = ? WHERE id = ?",
-        (short_code, row_id),
-    )
-    conn.commit()
-    return short_code, row_id, None
+        # Fallback if an earlier custom alias already claimed this Base62 string
+        cur.execute(f"SELECT 1 FROM links WHERE short_code = {p}", (short_code,))
+        while cur.fetchone():
+            row_id += 1
+            short_code = encode_base62(row_id)
+            cur.execute(f"SELECT 1 FROM links WHERE short_code = {p}", (short_code,))
+
+        cur.execute(
+            f"UPDATE links SET short_code = {p} WHERE id = {p}",
+            (short_code, row_id),
+        )
+        conn.commit()
+        return short_code, row_id, None
+    finally:
+        cur.close()
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -212,19 +261,25 @@ def index():
         return redirect(url_for("index"))
 
     admin_mode = is_admin()
+    cur = conn.cursor()
+    p = ph()
+
     if admin_mode:
-        links = conn.execute("SELECT * FROM links ORDER BY id DESC").fetchall()
+        cur.execute("SELECT * FROM links ORDER BY id DESC")
+        links = cur.fetchall()
     else:
         owned_ids = get_owned_link_ids()
         if owned_ids:
-            placeholders = ",".join("?" for _ in owned_ids)
-            links = conn.execute(
+            placeholders = ",".join(p for _ in owned_ids)
+            cur.execute(
                 f"SELECT * FROM links WHERE id IN ({placeholders}) ORDER BY id DESC",
                 owned_ids,
-            ).fetchall()
+            )
+            links = cur.fetchall()
         else:
             links = []
 
+    cur.close()
     total_links = len(links)
     total_clicks = sum(link["clicks"] for link in links)
     conn.close()
@@ -242,11 +297,14 @@ def index():
 @app.route("/<short_code>")
 def redirect_short_url(short_code):
     conn = get_db()
-    link = conn.execute(
-        "SELECT * FROM links WHERE short_code = ?", (short_code,)
-    ).fetchone()
+    cur = conn.cursor()
+    p = ph()
+
+    cur.execute(f"SELECT * FROM links WHERE short_code = {p}", (short_code,))
+    link = cur.fetchone()
 
     if link is None:
+        cur.close()
         conn.close()
         return (
             render_template(
@@ -261,8 +319,9 @@ def redirect_short_url(short_code):
             404,
         )
 
-    conn.execute("UPDATE links SET clicks = clicks + 1 WHERE id = ?", (link["id"],))
+    cur.execute(f"UPDATE links SET clicks = clicks + 1 WHERE id = {p}", (link["id"],))
     conn.commit()
+    cur.close()
     conn.close()
     return redirect(link["original_url"], code=302)
 
@@ -271,8 +330,11 @@ def redirect_short_url(short_code):
 @admin_required
 def delete_link(link_id):
     conn = get_db()
-    conn.execute("DELETE FROM links WHERE id = ?", (link_id,))
+    cur = conn.cursor()
+    p = ph()
+    cur.execute(f"DELETE FROM links WHERE id = {p}", (link_id,))
     conn.commit()
+    cur.close()
     conn.close()
     flash("Link deleted.", "success")
     return redirect(url_for("index"))
@@ -307,9 +369,11 @@ def api_shorten():
 @app.route("/api/stats/<short_code>", methods=["GET"])
 def api_stats(short_code):
     conn = get_db()
-    link = conn.execute(
-        "SELECT * FROM links WHERE short_code = ?", (short_code,)
-    ).fetchone()
+    cur = conn.cursor()
+    p = ph()
+    cur.execute(f"SELECT * FROM links WHERE short_code = {p}", (short_code,))
+    link = cur.fetchone()
+    cur.close()
     conn.close()
 
     if not link:

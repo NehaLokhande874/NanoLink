@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NanoLink — URL Shortener &amp; Click Analytics</title>
+  <style>
+    * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body {
+      margin: 0;
+      background: #0d1117;
+      color: #e6edf3;
+      padding: 32px 16px;
+    }
+    .container { max-width: 920px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+    header h1 { margin: 0; font-size: 1.65rem; color: #58a6ff; }
+    header p { margin: 4px 0 0; color: #8b949e; font-size: 0.9rem; }
+    .stats { display: flex; gap: 14px; }
+    .stat-box {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      padding: 12px 18px;
+      text-align: center;
+      min-width: 120px;
+    }
+    .stat-box span { display: block; font-size: 0.78rem; color: #8b949e; }
+    .stat-box strong { font-size: 1.35rem; color: #f0f6fc; }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 24px;
+      overflow-x: auto;
+    }
+    .form-row { display: grid; grid-template-columns: 2fr 1fr auto; gap: 10px; }
+    @media (max-width: 680px) {
+      .form-row { grid-template-columns: 1fr; }
+      header { flex-direction: column; align-items: flex-start; gap: 12px; }
+    }
+    input {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 8px;
+      border: 1px solid #30363d;
+      background: #0d1117;
+      color: #e6edf3;
+      font-size: 0.95rem;
+    }
+    input:focus { outline: none; border-color: #58a6ff; }
+    .btn {
+      padding: 11px 20px;
+      border: none;
+      border-radius: 8px;
+      background: #238636;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.95rem;
+      white-space: nowrap;
+    }
+    .btn:hover { background: #2ea043; }
+    .flash { padding: 11px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 0.9rem; }
+    .flash.error { background: rgba(248, 81, 73, 0.15); border: 1px solid #f85149; color: #ff7b72; }
+    .flash.success { background: rgba(46, 160, 67, 0.15); border: 1px solid #2ea043; color: #56d364; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 12px 10px; border-bottom: 1px solid #21262d; font-size: 0.9rem; }
+    th { color: #8b949e; font-weight: 600; }
+    td.orig {
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #8b949e;
+    }
+    a { color: #58a6ff; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .code-pill {
+      background: rgba(88, 166, 255, 0.14);
+      color: #79c0ff;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      margin-right: 6px;
+    }
+    .badge {
+      background: rgba(56, 139, 253, 0.15);
+      color: #58a6ff;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.82rem;
+    }
+    .btn-sm {
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      border: 1px solid #30363d;
+      background: #0d1117;
+      color: #c9d1d9;
+    }
+    .btn-sm:hover { border-color: #58a6ff; color: #58a6ff; }
+    .btn-del { border-color: #f85149; color: #ff7b72; margin-left: 6px; }
+    .btn-del:hover { background: rgba(248, 81, 73, 0.15); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>NanoLink</h1>
+        <p>URL Shortener &amp; Real-Time Click Analytics</p>
+      </div>
+      <div class="stats">
+        <div class="stat-box"><span>Total Links</span><strong>{{ total_links }}</strong></div>
+        <div class="stat-box"><span>Total Clicks</span><strong>{{ total_clicks }}</strong></div>
+      </div>
+    </header>
+
+    {% if not_found %}
+      <div class="flash error">Short link <strong>/{{ not_found }}</strong> does not exist. <a href="/">Go back</a></div>
+    {% endif %}
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in messages %}
+        <div class="flash {{ cat }}">{{ msg }}</div>
+      {% endfor %}
+    {% endwith %}
+
+    <div class="card">
+      <form method="POST" action="/" class="form-row">
+        <input type="text" name="original_url" placeholder="Paste long URL (e.g., https://github.com/NehaLokhande874)" required />
+        <input type="text" name="custom_alias" placeholder="Custom alias (optional, e.g., g)" />
+        <button class="btn" type="submit">Shorten URL</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Short Link</th>
+            <th>Original Destination</th>
+            <th>Clicks</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for link in links %}
+          {% set full_url = host_url ~ link['short_code'] %}
+          <tr>
+            <td>
+              <span class="code-pill">/{{ link['short_code'] }}</span>
+              <a href="{{ full_url }}" target="_blank" rel="noopener noreferrer">{{ full_url | replace('http://', '') | replace('https://', '') }}</a>
+            </td>
+            <td class="orig" title="{{ link['original_url'] }}">{{ link['original_url'] }}</td>
+            <td><span class="badge">{{ link['clicks'] }}</span></td>
+            <td style="color:#8b949e;">{{ link['created_at'] }}</td>
+            <td>
+              <button type="button" class="btn-sm copy-btn" data-url="{{ full_url }}">Copy</button>
+              <form method="POST" action="/delete/{{ link['id'] }}" style="display:inline;">
+                <button type="submit" class="btn-sm btn-del">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" style="text-align:center; color:#8b949e; padding:24px;">No links shortened yet. Paste a URL above to test it!</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const url = btn.getAttribute('data-url');
+        navigator.clipboard.writeText(url);
+        btn.textContent = 'Copied!';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+      });
+    });
+  </script>
+</body>
+</html>

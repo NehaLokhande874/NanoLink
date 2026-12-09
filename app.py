@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import uuid
 from datetime import datetime
 from functools import wraps
 from urllib.parse import urlparse
@@ -116,9 +117,9 @@ def admin_required(f):
 
 
 def record_user_link(link_id: int):
-    owned = session.get("my_link_ids", [])
-    if not isinstance(owned, list):
-        owned = []
+    if isinstance(link_id, bool) or not isinstance(link_id, int):
+        return
+    owned = get_owned_link_ids()
     if link_id not in owned:
         owned.append(link_id)
         session["my_link_ids"] = owned
@@ -128,7 +129,15 @@ def get_owned_link_ids() -> list[int]:
     owned = session.get("my_link_ids", [])
     if not isinstance(owned, list):
         return []
-    return [item for item in owned if isinstance(item, int)]
+    result = []
+    for item in owned:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            result.append(item)
+        elif isinstance(item, str) and item.isdigit():
+            result.append(int(item))
+    return result
 
 
 def is_valid_url(url: str) -> bool:
@@ -182,9 +191,8 @@ def create_short_link(conn, raw_url: str, custom_alias: str = ""):
             if cur.fetchone():
                 return None, None, "That custom alias is already taken. Try another."
 
-            row_id = insert_link_and_get_id(
-                cur, original_url, f"tmp_{datetime.now().timestamp()}", created_at
-            )
+            temp_code = f"tmp_{uuid.uuid4().hex[:12]}"
+            row_id = insert_link_and_get_id(cur, original_url, temp_code, created_at)
             cur.execute(
                 f"UPDATE links SET short_code = {p} WHERE id = {p}",
                 (alias, row_id),

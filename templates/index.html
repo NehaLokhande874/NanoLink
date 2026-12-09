@@ -98,6 +98,9 @@
       font-size: 0.85rem;
       margin-right: 6px;
     }
+    .alias-link {
+      font-weight: 600;
+    }
     .badge {
       background: rgba(56, 139, 253, 0.15);
       color: #58a6ff;
@@ -166,7 +169,7 @@
     <div class="card">
       <form method="POST" action="/" class="form-row">
         <input type="text" name="original_url" placeholder="Paste long URL (e.g., https://github.com/NehaLokhande874)" required />
-        <input type="text" name="custom_alias" placeholder="Custom alias (optional, e.g., g)" />
+        <input type="text" name="custom_alias" placeholder="Custom alias (optional, e.g., Github)" />
         <button class="btn" type="submit">Shorten URL</button>
       </form>
     </div>
@@ -188,7 +191,7 @@
           <tr>
             <td>
               <span class="code-pill">/{{ link['short_code'] }}</span>
-              <a href="{{ full_url }}" target="_blank" rel="noopener noreferrer">{{ full_url | replace('http://', '') | replace('https://', '') }}</a>
+              <a class="alias-link" href="{{ full_url }}" target="_blank" rel="noopener noreferrer">{{ link['short_code'] }}</a>
             </td>
             <td class="orig" title="{{ link['original_url'] }}">{{ link['original_url'] }}</td>
             <td><span class="badge">{{ link['clicks'] }}</span></td>
